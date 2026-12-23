@@ -113,6 +113,7 @@ enum {
     OPT_NO_TERMINAL_TITLE,
     OPT_HWDEC,
     OPT_VD_NAME,
+    OPT_VD_DESKTOP_MODE,
 };
 
 struct sc_option {
@@ -828,8 +829,9 @@ static const struct sc_option options[] = {
         .argdesc = "name",
         .text = "Request SDL to use the given render driver (this is just a "
                 "hint).\n"
-                "Supported names are currently \"direct3d\", \"opengl\", "
-                "\"opengles2\", \"opengles\", \"metal\" and \"software\".\n"
+                "Supported names are currently \"direct3d\", \"direct3d11\", "
+                "\"direct3d12\", \"opengl\", \"opengles2\", \"metal\", "
+                "\"vulkan\", \"gpu\" and \"software\".\n"
                 "<https://wiki.libsdl.org/SDL_HINT_RENDER_DRIVER>",
     },
     {
@@ -982,6 +984,12 @@ static const struct sc_option options[] = {
                 "V4L2 sink.\n"
                 "Default is 0 (no buffering).\n"
                 "This option is only available on Linux.",
+    },
+    {
+        .longopt_id = OPT_VD_DESKTOP_MODE,
+        .longopt = "vd-desktop-mode",
+        .text = "Make the virtual display eligible for desktop mode (Android "
+                "17+).",
     },
     {
         .longopt_id = OPT_VD_NAME,
@@ -2975,6 +2983,9 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             case OPT_NO_VD_SYSTEM_DECORATIONS:
                 opts->vd_system_decorations = false;
                 break;
+            case OPT_VD_DESKTOP_MODE:
+                opts->vd_desktop_mode = true;
+                break;
             case OPT_VD_NAME:
                 if (!*optarg) {
                     LOGE("Virtual display name must not be empty");
@@ -3238,6 +3249,12 @@ validate_args(struct scrcpy_cli_args *args) {
             LOGE("--new-display is incompatible with --no-video");
             return false;
         }
+
+        if (opts->vd_desktop_mode && !opts->vd_system_decorations) {
+            LOGE("--vd-desktop-mode is incompatible with "
+                 "--no-vd-system-decorations");
+            return false;
+        }
     }
 
     if (opts->render_fit == SC_RENDER_FIT_AUTO) {
@@ -3310,6 +3327,11 @@ validate_args(struct scrcpy_cli_args *args) {
     }
 
     if (opts->video_source == SC_VIDEO_SOURCE_CAMERA) {
+        if (!opts->video) {
+            LOGE("--video-source=camera not supported if video is disabled");
+            return false;
+        }
+
         if (opts->display_id) {
             LOGE("--display-id is only available with --video-source=display");
             return false;
