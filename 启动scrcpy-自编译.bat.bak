@@ -1,0 +1,167 @@
+@echo off
+chcp 936 >nul
+title scrcpy 启动器
+setlocal enabledelayedexpansion
+set "EXE_DIR=D:\GtHbProj\scrcpy\build-out"
+set "ADB_DIR=D:\GtHbProj\tools\platform-tools"
+set "PATH=%EXE_DIR%;%ADB_DIR%;%PATH%"
+set "SCRCPY_SERVER_PATH=%EXE_DIR%\scrcpy-server"
+cd /d "%EXE_DIR%"
+set "ADB=%ADB_DIR%\adb.exe"
+set "TMPF=%TEMP%\_scrcpy_tmp.txt"
+set "LASTF=D:\GtHbProj\scrcpy\last_ip.txt"
+
+"%ADB%" start-server >nul 2>&1
+
+echo ======================================
+echo            scrcpy 投屏启动器
+echo ======================================
+echo   1. USB 数据线（最稳、延迟最低）
+echo   2. Wi-Fi：手机和电脑连同一个路由器
+echo   3. 手机热点：电脑连手机的热点（无线）
+echo ======================================
+
+set "MODE=%SCRCPY_MODE%"
+if defined MODE goto HAVE_MODE
+set /p MODE=请输入 1 / 2 / 3 后回车（直接回车=1）: 
+:HAVE_MODE
+if "!MODE!"=="" set "MODE=1"
+if "!MODE!"=="1" goto M_USB
+if "!MODE!"=="2" goto M_WIFI
+if "!MODE!"=="3" goto M_HOTSPOT
+echo 输入无效，按 1 处理
+
+:M_USB
+echo.
+echo [目标] USB 数据线
+"%ADB%" devices
+set "SEL=-d"
+set "TARGET="
+"%ADB%" -d get-state >nul 2>&1
+if errorlevel 1 set "SEL="
+if "!SEL!"=="-d" (echo 已选中 USB 设备) else (echo 没接 USB，将使用唯一在线设备)
+echo 若上面列表为空：手机打开 开发者选项 - USB调试 后再插线
+goto RUN
+
+:M_WIFI
+echo.
+echo [目标] Wi-Fi 无线（手机和电脑同一个路由器）
+set "IP="
+set "OK="
+echo [1/4] 看 USB 是否插着...
+"%ADB%" -d get-state >nul 2>&1
+if not errorlevel 1 goto WIFI_BY_USB
+echo     没插 USB，走自动发现（要求手机已经开过 5555 或开了无线调试）
+goto WIFI_DISCOVER
+
+:WIFI_BY_USB
+echo     已插 USB：先把 adb 切到 5555 端口
+"%ADB%" -d tcpip 5555 2>nul
+ping -n 3 127.0.0.1 >nul
+"%ADB%" -d shell ip route > "%TMPF%" 2>nul
+for /f "tokens=9" %%i in ('findstr /i wlan0 "%TMPF%"') do if not defined IP set "IP=%%i"
+del "%TMPF%" >nul 2>&1
+if defined IP echo     手机地址: !IP!
+goto WIFI_CONNECT
+
+:WIFI_DISCOVER
+echo [2/4] 自动搜索局域网里已开无线调试的手机...
+"%ADB%" mdns services > "%TMPF%" 2>nul
+for /f "tokens=3" %%a in ('findstr /i "_adb" "%TMPF%"') do if not defined IP set "IP=%%a"
+del "%TMPF%" >nul 2>&1
+if defined IP echo     mDNS 发现: !IP!
+if defined IP goto WIFI_CONNECT
+if exist "%LASTF%" (
+  set /p IP=<"%LASTF%"
+  echo     用上次记录的地址: !IP!
+  goto WIFI_CONNECT
+)
+set /p IP=     手动输入手机 IP: 
+if not defined IP goto FAIL_WIFI
+
+:WIFI_CONNECT
+if "!IP!"=="" goto FAIL_WIFI
+echo !IP! | findstr ":" >nul
+if errorlevel 1 set "IP=!IP!:5555"
+echo [3/4] 连接 !IP! ...
+"%ADB%" connect !IP! > "%TMPF%" 2>&1
+type "%TMPF%"
+findstr /i /c:"connected to" "%TMPF%" >nul && set "OK=1"
+del "%TMPF%" >nul 2>&1
+if not defined OK goto FAIL_WIFI
+> "%LASTF%" echo !IP!
+set "SEL="
+set "TARGET=-s !IP!"
+goto RUN
+
+:M_HOTSPOT
+echo.
+echo [目标] 电脑连手机热点（无线）
+echo [1/3] 找手机热点地址...
+set "IP="
+"%ADB%" -d shell ip route > "%TMPF%" 2>nul
+for /f "tokens=9" %%i in ('findstr /i "ap0 wlan1 swlan0" "%TMPF%"') do if not defined IP set "IP=%%i"
+del "%TMPF%" >nul 2>&1
+if defined IP echo     手机热点接口地址: !IP!
+if not defined IP (
+  powershell -NoProfile -Command "(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).NextHop" > "%TMPF%" 2>nul
+  set /p IP=<"%TMPF%"
+  del "%TMPF%" >nul 2>&1
+  if defined IP echo     电脑当前网关: !IP!
+)
+set "IN="
+set /p IN=     回车沿用上面的地址，或输入手机热点 IP（安卓默认 192.168.43.1）: 
+if defined IN set "IP=!IN!"
+if not defined IP set "IP=192.168.43.1"
+echo !IP! | findstr ":" >nul
+if errorlevel 1 set "IP=!IP!:5555"
+echo [2/3] 把 adb 切到无线端口 5555...
+"%ADB%" -d tcpip 5555 2>nul
+ping -n 3 127.0.0.1 >nul
+echo [3/3] 连接 !IP! ...
+set "OK="
+"%ADB%" connect !IP! > "%TMPF%" 2>&1
+type "%TMPF%"
+findstr /i /c:"connected to" "%TMPF%" >nul && set "OK=1"
+del "%TMPF%" >nul 2>&1
+if not defined OK goto FAIL_HOTSPOT
+> "%LASTF%" echo !IP!
+set "SEL="
+set "TARGET=-s !IP!"
+goto RUN
+
+:FAIL_WIFI
+echo.
+echo 连接失败，常见原因：
+echo   - 手机还没进过无线模式：先选 1 插 USB 跑一次（之后同一台机开机内有效）
+echo   - 手机重启过：adb 的 5555 只在本次开机有效，重启后要再插一次 USB
+echo   - 手机和电脑不在同一个 Wi-Fi，或路由器开了 AP 隔离
+echo   - 想彻底摆脱插线：手机开发者选项里打开「无线调试」并和本机配对，之后可选 2 自动发现
+pause
+exit /b 1
+
+:FAIL_HOTSPOT
+echo.
+echo 连接失败，常见原因：
+echo   - 电脑没有连到手机热点（这个地址不是手机）
+echo   - 手机还没进过无线模式：先选 1 插 USB 跑一次
+echo   - 电脑同时连着原 Wi-Fi（两条默认路由），先断开原 Wi-Fi 再连热点
+pause
+exit /b 1
+
+:RUN
+echo.
+set "ARGS=%SCRCPY_ARGS%"
+if defined ARGS goto HAVE_ARGS
+set /p ARGS=直接回车=默认投屏；这里只填 scrcpy 参数（如 --record=out.mp4），不要填 adb 命令: 
+:HAVE_ARGS
+echo.
+echo 启动命令: scrcpy !TARGET! !SEL! --window-title=scrcpy !ARGS!
+echo --------------------------------------
+"%EXE_DIR%\scrcpy.exe" !TARGET! !SEL! --window-title=scrcpy !ARGS!
+chcp 936 >nul
+title scrcpy 启动器
+echo --------------------------------------
+echo scrcpy 已退出，退出码 %ERRORLEVEL%
+pause
+exit /b 0
